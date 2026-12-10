@@ -1,0 +1,14 @@
+[defaults]
+older_than_days = 30
+
+[targets.huggingface]
+path = "~/.cache/huggingface"
+older_than_days = 45
+
+[targets.pip]
+path = "~/.cache/pip"
+older_than_days = 30
+
+[targets.npm]
+path = "~/.cache/npm"
+older_than_days = 21
