@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../lib/cache_common.sh
+. "$ROOT_DIR/lib/cache_common.sh"
+
+CONFIG="${CACHE_PRUNE_CONFIG:-$ROOT_DIR/config/cache-prune.toml}"
+DRY_RUN=1
+TARGET_FILTER=""
+
+usage() {
+  cat <<'USAGE'
+usage: cache-prune [options]
+
+  --config PATH   policy file (default: config/cache-prune.toml)
+  --target NAME   limit to one target table
+  --dry-run       report candidates without deleting (default)
+  --apply         delete candidates
+  -h, --help      show this help
+USAGE
+}
+
+while (($#)); do
+  case "$1" in
+    --config)
+      [[ $# -ge 2 ]] || die "missing value for --config"
+      CONFIG="$2"
+      shift 2
+      ;;
+    --target)
+      [[ $# -ge 2 ]] || die "missing value for --target"
+      TARGET_FILTER="$2"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --apply)
+      DRY_RUN=0
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1"
+      ;;
+  esac
+done
+
+[[ -f "$CONFIG" ]] || die "config not found: $CONFIG"
+
+declare -A defaults=(
+  [older_than_days]=30
+)
+target_names=()
+declare -A target_paths=()
+declare -A target_days=()
+declare -A target_patterns=()
+
+section=""
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="${line%%#*}"
+  line="$(trim "$line")"
+  [[ -z "$line" ]] && continue
+  if [[ "$line" =~ ^\[([^]]+)\]$ ]]; then
+    section="${BASH_REMATCH[1]}"
+    if [[ "$section" == targets.* ]]; then
+      name="${section#targets.}"
+      target_names+=("$name")
+      target_paths["$name"]=""
+      target_days["$name"]="${defaults[older_than_days]}"
+      target_patterns["$name"]="*"
+    fi
+    continue
+  fi
+  key="${line%%=*}"
+  value="${line#*=}"
+  key="$(trim "$key")"
+  value="$(trim "$value")"
+  value="${value%\"}"
+  value="${value#\"}"
+  case "$section" in
+    defaults)
+      if [[ "$key" == "older_than_days" ]]; then
+        defaults[older_than_days]="$value"
+      fi
+      ;;
+    targets.*)
+      name="${section#targets.}"
+      case "$key" in
+        path) target_paths["$name"]="$value" ;;
+        older_than_days) target_days["$name"]="$value" ;;
+        pattern) target_patterns["$name"]="$value" ;;
+      esac
+      ;;
+  esac
+done < "$CONFIG"
+
+if [[ -n "$TARGET_FILTER" ]]; then
+  found=0
+  for name in "${target_names[@]}"; do
+    if [[ "$name" == "$TARGET_FILTER" ]]; then
+      found=1
+    fi
+  done
+  (( found == 1 )) || die "unknown target: $TARGET_FILTER"
+fi
+
+total_files=0
+total_bytes=0
+removed_files=0
+removed_bytes=0
+
+for name in "${target_names[@]}"; do
+  if [[ -n "$TARGET_FILTER" && "$name" != "$TARGET_FILTER" ]]; then
+    continue
+  fi
+  path="$(expand_path "${target_paths[$name]}")"
+  days="${target_days[$name]}"
+  pattern="${target_patterns[$name]}"
+  [[ "$days" =~ ^[0-9]+$ ]] || die "target $name has invalid older_than_days"
+  if [[ ! -d "$path" ]]; then
+    log "skip $name: missing directory $path"
+    continue
+  fi
+  while IFS= read -r -d '' file; do
+    size="$(wc -c < "$file" | tr -d ' ')"
+    total_files=$((total_files + 1))
+    total_bytes=$((total_bytes + size))
+    if (( DRY_RUN == 0 )); then
+      rm -f -- "$file"
+      removed_files=$((removed_files + 1))
+      removed_bytes=$((removed_bytes + size))
+    fi
+    printf '%s\t%s\t%s\n' "$name" "$(human_bytes "$size")" "$file"
+  done < <(find "$path" -type f -name "$pattern" -mtime +"$days" -print0 2>/dev/null)
+done
+
+printf 'scanned=%d bytes=%d dry_run=%d\n' "$total_files" "$total_bytes" "$DRY_RUN"
+if (( DRY_RUN == 0 )); then
+  printf 'removed=%d removed_bytes=%d\n' "$removed_files" "$removed_bytes"
+fi
