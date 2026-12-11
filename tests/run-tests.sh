@@ -55,6 +55,9 @@ dry_output="$("$ROOT_DIR/bin/cache-prune" --config "$TMP_DIR/policy.toml" --dry-
 check "dry run reports candidates" test "$(printf '%s\n' "$dry_output" | head -n 1 | cut -d= -f1)" = "scanned"
 check "dry run keeps old file" test -f "$TMP_DIR/models/old.bin"
 
+json_output="$("$ROOT_DIR/bin/cache-prune" --config "$TMP_DIR/policy.toml" --json)"
+check "json lists two files" test "$(printf '%s' "$json_output" | grep -o '"path"' | wc -l | tr -d ' ')" = "2"
+
 "$ROOT_DIR/bin/cache-prune" --config "$TMP_DIR/policy.toml" --target pip --apply >/dev/null
 check "apply removes target file" test ! -f "$TMP_DIR/pip/old.whl"
 check "apply keeps young file" test -f "$TMP_DIR/pip/new.whl"

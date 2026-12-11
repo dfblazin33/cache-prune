@@ -8,6 +8,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${CACHE_PRUNE_CONFIG:-$ROOT_DIR/config/cache-prune.toml}"
 DRY_RUN=1
 TARGET_FILTER=""
+OUTPUT_MODE="text"
 
 usage() {
   cat <<'USAGE'
@@ -17,6 +18,7 @@ usage: cache-prune [options]
   --target NAME   limit to one target table
   --dry-run       report candidates without deleting (default)
   --apply         delete candidates
+  --json          emit candidate records as JSON
   -h, --help      show this help
 USAGE
 }
@@ -39,6 +41,10 @@ while (($#)); do
       ;;
     --apply)
       DRY_RUN=0
+      shift
+      ;;
+    --json)
+      OUTPUT_MODE="json"
       shift
       ;;
     -h|--help)
@@ -114,6 +120,7 @@ total_files=0
 total_bytes=0
 removed_files=0
 removed_bytes=0
+json_items=()
 
 for name in "${target_names[@]}"; do
   if [[ -n "$TARGET_FILTER" && "$name" != "$TARGET_FILTER" ]]; then
@@ -136,11 +143,20 @@ for name in "${target_names[@]}"; do
       removed_files=$((removed_files + 1))
       removed_bytes=$((removed_bytes + size))
     fi
-    printf '%s\t%s\t%s\n' "$name" "$(human_bytes "$size")" "$file"
+    if [[ "$OUTPUT_MODE" == "text" ]]; then
+      printf '%s\t%s\t%s\n' "$name" "$(human_bytes "$size")" "$file"
+    else
+      json_items+=("{\"target\":\"$name\",\"bytes\":$size,\"path\":\"$file\"}")
+    fi
   done < <(find "$path" -type f -name "$pattern" -mtime +"$days" -print0 2>/dev/null)
 done
 
-printf 'scanned=%d bytes=%d dry_run=%d\n' "$total_files" "$total_bytes" "$DRY_RUN"
-if (( DRY_RUN == 0 )); then
-  printf 'removed=%d removed_bytes=%d\n' "$removed_files" "$removed_bytes"
+if [[ "$OUTPUT_MODE" == "json" ]]; then
+  joined="$(IFS=,; printf '%s' "${json_items[*]:-}")"
+  printf '{"dry_run":%s,"files":%d,"bytes":%d,"items":[%s]}\n' "$DRY_RUN" "$total_files" "$total_bytes" "$joined"
+else
+  printf 'scanned=%d bytes=%d dry_run=%d\n' "$total_files" "$total_bytes" "$DRY_RUN"
+  if (( DRY_RUN == 0 )); then
+    printf 'removed=%d removed_bytes=%d\n' "$removed_files" "$removed_bytes"
+  fi
 fi
